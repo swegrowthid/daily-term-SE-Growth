@@ -3200,3 +3200,140 @@ BFF-Mobile returns a lightweight response optimized for small screens
 ```
 
 ---
+
+day - 8
+
+## Toil
+
+### Definition:
+
+**Toil** is manual work that keeps a production service running. It comes
+back on a schedule. It leaves no lasting value behind. Google SRE names
+six traits. A task counts as toil when all six fit:
+
+1. **Manual.** A person starts the task and finishes it.
+2. **Repeated.** The same task returns again and again.
+3. **Automatable.** A script or a machine can run it.
+4. **Tactical.** The task clears today's symptom. It does not fix the
+   cause.
+5. **No enduring value.** The task ends and the system looks the same as
+   before.
+6. **Linear in growth.** The service grows and the task grows with it.
+   The team adds no investment.
+
+Trait 5 separates toil from useful manual work. Code review is manual
+and repeated, but it improves the code forever. It is not toil. Disk
+cleanup is manual and repeated, and the disk fills again next week. It
+is toil.
+
+Toil follows the service. Growth adds load without adding headcount:
+
+```text
+┌──────────────┐      ┌──────────────────────┐      ┌─────────────────────┐
+│ service 2×   │─────▶│ disk fills 2× sooner │─────▶│ cleanup 2× per week │
+└──────────────┘      └──────────────────────┘      └─────────────────────┘
+                                                               ▼
+                                                 same team, same hours,
+                                                 twice the manual work
+```
+
+Google SRE caps toil at 50% of an engineer's working week. Above that
+limit, no time is left for engineering work: fixes, design, automation.
+The cap is a measurable limit, not a slogan.
+
+```text
+NO LIMIT: TOIL AT 70%                CAPPED AT 50%
+═════════════════════                                     ═════════════
+┌───────────────────────────┐        ┌───────────────────────────┐
+│ toil        ▓▓▓▓▓▓░░░ 70% │        │ toil        ▓▓▓▓░░░░░ ≤50%│
+│ engineering ▓▓▓░░░░░░ 30% │        │ engineering ▓▓▓▓▓░░░░ ≥50%│
+├───────────────────────────┤        ├───────────────────────────┤
+│ the alert queue grows     │        │ one task removed a sprint │
+│ new bugs land every month │        │ the toil block shrinks    │
+└───────────────────────────┘        └───────────────────────────┘
+              │                                    │
+              ▼                                    ▼
+      no time left to fix            each sprint removes
+      the root cause                 one more manual task
+```
+
+How teams measure it:
+
+- Log every operational task for two weeks. Note the minutes.
+- Group the minutes by task. Rank the groups from largest to smallest.
+- Take the top group. That is the first target.
+
+The removal loop runs on one line:
+
+```text
+measure ──▶ pick the top task ──▶ automate it or fix its cause ──▶ toil drops ──▶ repeat
+```
+
+Automation is engineering work. It costs hours once and saves minutes
+every time after. Two cautions:
+
+- Automate only what repeats. A task that runs once a month for 5
+  minutes costs more to automate than it saves.
+- Monitor the automation. A cron job with no alert fails in silence, and
+  the failure arrives as a new incident.
+
+Not every manual task is toil. Incident review, design work, mentoring,
+and writing docs are manual and often repeated. They leave value behind:
+a fix, a decision, a skill. Do not label them toil.
+
+### Example:
+
+An on-call engineer works at a small online shop. The logging cluster
+fills the disk every Monday at 09:00. The alarm rings. The engineer
+opens a terminal and deletes old indexes by hand.
+
+```text
+BEFORE: EVERY MONDAY 09:00           AFTER: THE SAME MONDAY
+══════════════════════════           ══════════════════════
+┌───────────────────────────┐        ┌───────────────────────────┐
+│ 09:00 alarm: disk at 98%  │        │ 04:00 retention job runs  │
+│     │                     │        │ deletes indexes > 30 days │
+│     ▼                     │        │     │                     │
+│ 09:05 open terminal       │        │     ▼                     │
+│     │                     │        │ 09:00 no alarm, no person │
+│     ▼                     │        │     │                     │
+│ 10:30 disk at 60%         │        │     ▼                     │
+│     │                     │        │ Fri: dashboard stays flat │
+│     ▼                     │        │ disk curve, no page       │
+│ next Monday: same alarm   │        │ next month: same, no call │
+└───────────────────────────┘        └───────────────────────────┘
+```
+
+The Monday task passes all six tests:
+
+- Manual: the engineer runs every step.
+- Repeated: it returns every Monday.
+- Automatable: a retention policy and a cron job can do it.
+- Tactical: deletion clears the disk. It changes no setting.
+- No enduring value: nothing new exists after the cleanup.
+- Linear: the shop doubles traffic, the disk fills twice as fast.
+
+The math for one month:
+
+```text
+THE MATH, ONE MONTH
+════════════════════
+before   90 min × 4 runs        = 6 h manual work
+fix      4 h build + 30 min/mo  = 4.5 h in month 1
+payback  month 1: 6 h − 4.5 h   = 1.5 h saved
+         month 2 and later      = 5.5 h saved each month
+```
+
+The team does two things in one sprint:
+
+1. They add a cron job that deletes indexes older than 30 days. It runs
+   at 04:00. It posts a message to the team channel when it fails.
+2. They fix the cause. The app shipped with debug logging, and the log
+   volume doubled. The team sets the level to `info` and adds a check to
+   the deploy pipeline.
+
+The engineer spends the next Monday on a new feature. The toil budget
+stays under 50%, and the top task from the next measurement round
+becomes the next target.
+
+---
