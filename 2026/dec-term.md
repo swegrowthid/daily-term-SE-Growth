@@ -508,3 +508,264 @@ bill fell from $172.80 to $8.70.
 
 ---
 
+day - 8
+
+## Toil
+
+### Definition:
+
+**Toil** is manual work that keeps a production service running. It comes
+back on a schedule. It leaves no lasting value behind. Google SRE names
+six traits. A task counts as toil when all six fit:
+
+1. **Manual.** A person starts the task and finishes it.
+2. **Repeated.** The same task returns again and again.
+3. **Automatable.** A script or a machine can run it.
+4. **Tactical.** The task clears today's symptom. It does not fix the
+   cause.
+5. **No enduring value.** The task ends and the system looks the same as
+   before.
+6. **Linear in growth.** The service grows and the task grows with it.
+   The team adds no investment.
+
+Trait 5 separates toil from useful manual work. Code review is manual
+and repeated, but it improves the code forever. It is not toil. Disk
+cleanup is manual and repeated, and the disk fills again next week. It
+is toil.
+
+Toil follows the service. Growth adds load without adding headcount:
+
+```text
+┌──────────────┐      ┌──────────────────────┐      ┌─────────────────────┐
+│ service 2×   │─────▶│ disk fills 2× sooner │─────▶│ cleanup 2× per week │
+└──────────────┘      └──────────────────────┘      └─────────────────────┘
+                                                               ▼
+                                                 same team, same hours,
+                                                 twice the manual work
+```
+
+Google SRE caps toil at 50% of an engineer's working week. Above that
+limit, no time is left for engineering work: fixes, design, automation.
+The cap is a measurable limit, not a slogan.
+
+```text
+NO LIMIT: TOIL AT 70%                CAPPED AT 50%
+═════════════════════                                     ═════════════
+┌───────────────────────────┐        ┌───────────────────────────┐
+│ toil        ▓▓▓▓▓▓░░░ 70% │        │ toil        ▓▓▓▓░░░░░ ≤50%│
+│ engineering ▓▓▓░░░░░░ 30% │        │ engineering ▓▓▓▓▓░░░░ ≥50%│
+├───────────────────────────┤        ├───────────────────────────┤
+│ the alert queue grows     │        │ one task removed a sprint │
+│ new bugs land every month │        │ the toil block shrinks    │
+└───────────────────────────┘        └───────────────────────────┘
+              │                                    │
+              ▼                                    ▼
+      no time left to fix            each sprint removes
+      the root cause                 one more manual task
+```
+
+How teams measure it:
+
+- Log every operational task for two weeks. Note the minutes.
+- Group the minutes by task. Rank the groups from largest to smallest.
+- Take the top group. That is the first target.
+
+The removal loop runs on one line:
+
+```text
+measure ──▶ pick the top task ──▶ automate it or fix its cause ──▶ toil drops ──▶ repeat
+```
+
+Automation is engineering work. It costs hours once and saves minutes
+every time after. Two cautions:
+
+- Automate only what repeats. A task that runs once a month for 5
+  minutes costs more to automate than it saves.
+- Monitor the automation. A cron job with no alert fails in silence, and
+  the failure arrives as a new incident.
+
+Not every manual task is toil. Incident review, design work, mentoring,
+and writing docs are manual and often repeated. They leave value behind:
+a fix, a decision, a skill. Do not label them toil.
+
+### Example:
+
+An on-call engineer works at a small online shop. The logging cluster
+fills the disk every Monday at 09:00. The alarm rings. The engineer
+opens a terminal and deletes old indexes by hand.
+
+```text
+BEFORE: EVERY MONDAY 09:00           AFTER: THE SAME MONDAY
+══════════════════════════           ══════════════════════
+┌───────────────────────────┐        ┌───────────────────────────┐
+│ 09:00 alarm: disk at 98%  │        │ 04:00 retention job runs  │
+│     │                     │        │ deletes indexes > 30 days │
+│     ▼                     │        │     │                     │
+│ 09:05 open terminal       │        │     ▼                     │
+│     │                     │        │ 09:00 no alarm, no person │
+│     ▼                     │        │     │                     │
+│ 10:30 disk at 60%         │        │     ▼                     │
+│     │                     │        │ Fri: dashboard stays flat │
+│     ▼                     │        │ disk curve, no page       │
+│ next Monday: same alarm   │        │ next month: same, no call │
+└───────────────────────────┘        └───────────────────────────┘
+```
+
+The Monday task passes all six tests:
+
+- Manual: the engineer runs every step.
+- Repeated: it returns every Monday.
+- Automatable: a retention policy and a cron job can do it.
+- Tactical: deletion clears the disk. It changes no setting.
+- No enduring value: nothing new exists after the cleanup.
+- Linear: the shop doubles traffic, the disk fills twice as fast.
+
+The math for one month:
+
+```text
+THE MATH, ONE MONTH
+════════════════════
+before   90 min × 4 runs        = 6 h manual work
+fix      4 h build + 30 min/mo  = 4.5 h in month 1
+payback  month 1: 6 h − 4.5 h   = 1.5 h saved
+         month 2 and later      = 5.5 h saved each month
+```
+
+The team does two things in one sprint:
+
+1. They add a cron job that deletes indexes older than 30 days. It runs
+   at 04:00. It posts a message to the team channel when it fails.
+2. They fix the cause. The app shipped with debug logging, and the log
+   volume doubled. The team sets the level to `info` and adds a check to
+   the deploy pipeline.
+
+The engineer spends the next Monday on a new feature. The toil budget
+stays under 50%, and the top task from the next measurement round
+becomes the next target.
+
+---
+
+day - 9
+
+## Tracer Bullet Development
+
+### Definition:
+
+**Tracer bullet development** builds one thin slice of a feature first. The
+slice crosses every layer of the system: screen, API, service, database. It
+runs on day one. The team then fills the gaps around the slice.
+
+The name comes from tracer ammunition. A tracer bullet leaves a visible
+trail. The shooter sees the flight path and corrects the aim. The software
+slice does the same job. It shows the real path of the data.
+
+The opposite approach is horizontal layering. The team finishes one layer
+before it starts the next. The first end-to-end run happens at the end.
+Integration risk waits there too.
+
+```text
+WITHOUT (HORIZONTAL LAYERS)          WITH (TRACER BULLET)
+one layer at a time                  one thin slice first
+═════════════════════════            ═════════════════════════
+┌───────────────────────┐            ┌───────────────────────┐
+│ week 1-2  UI layer    │            │ week 1: button on the │
+├───────────────────────┤            │ screen sends a real   │
+│ week 3   API layer    │            │ request to the API    │
+├───────────────────────┤            ├───────────────────────┤
+│ week 4   data layer   │            │ week 2: API writes    │
+├───────────────────────┤            │ one row, UI shows it  │
+│ week 5   integrate    │            ├───────────────────────┤
+└───────────┬───────────┘            │ week 3: fill the gaps │
+            ▼                        │ around the path       │
+  first end-to-end run               └───────────┬───────────┘
+  happens in week 5                              ▼
+  every surprise lands late          first end-to-end run in week 1
+```
+
+What the slice does for the team:
+
+- Proves the risky links first: authentication, service calls, schema
+  shapes, and the deployment path.
+- Gives reviewers a real thing to click in week one.
+- Marks the placeholder parts. Fake data, hard-coded IDs, and a plain
+  screen are fine at this stage.
+- Forces decisions early. Names, formats, and error shapes appear in
+  week one instead of week four.
+
+Two limits keep the pattern clear:
+
+- **Not a spike.** A spike answers one question and then gets deleted. A
+  tracer bullet stays and becomes part of the product.
+- **Not the whole feature.** The bullet covers one happy path. Error
+  states, empty states, and permission checks still need work. A team
+  that stops at the bullet builds a feature that works only on the
+  happy path.
+
+```text
+AFTER THE BULLET                  AFTER THE FILL-IN
+(one path works)                  (the feature works)
+════════════════                  ════════════════
+┌─────────────────────┐           ┌─────────────────────┐
+│ happy path    ✓     │           │ happy path    ✓     │
+│ error states   —    │           │ error states   ✓    │
+│ empty states   —    │    ──▶    │ empty states   ✓    │
+│ permissions    —    │           │ permissions    ✓    │
+│ retries        —    │           │ retries        ✓    │
+└─────────────────────┘           └─────────────────────┘
+     bullet alone                      bullet + fill-in
+```
+
+### Example:
+
+A team of three builds "usage report export" for a billing app. The
+deadline is four weeks. The two paths split on day one.
+
+```text
+WITHOUT (LAYERS)                WITH (TRACER BULLET)
+═══════════════════════════     ═══════════════════════════
+week 1  CSV engine              day 2   button exports 1 row
+week 2  date filters            day 3   Excel shows one column
+week 3  report page                     fix: semicolon, 1 hour
+week 4  integrate               week 2  add date range
+        │                       week 3  add grouping
+        ▼                       week 4  background job
+day 22  Excel opens the file
+        with one column
+        fix costs 3 days
+        buffer is gone
+```
+
+The hidden bug is the separator. The engine writes `a,b,c`. Indonesian
+Excel expects `a;b;c`. The layered team finds this in week 4, when the
+first person opens a real file. The fix costs three days, because the
+engine, the tests, and the docs all change together.
+
+The tracer team finds the same bug on day 3, with one row of data. The
+fix is one hour. The rest of the schedule absorbs it. The deadline holds.
+
+The flow of the first week on the tracer path:
+
+```text
+┌──────────────────┐
+│ button on screen │
+└────────┬─────────┘
+         ▼  real request
+┌──────────────────┐
+│ API handler      │
+└────────┬─────────┘
+         ▼  one row
+┌──────────────────┐
+│ database query   │
+└────────┬─────────┘
+         ▼
+┌──────────────────┐
+│ screen shows it  │
+└────────┬─────────┘
+         ▼
+            open the file → Excel, one column
+            one fix, one hour
+```
+
+The rule: build the roughest path that works end to end. Then improve
+that same path.
+---
