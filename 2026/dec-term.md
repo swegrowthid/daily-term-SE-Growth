@@ -508,3 +508,774 @@ bill fell from $172.80 to $8.70.
 
 ---
 
+day - 8
+
+## Toil
+
+### Definition:
+
+**Toil** is manual work that keeps a production service running. It comes
+back on a schedule. It leaves no lasting value behind. Google SRE names
+six traits. A task counts as toil when all six fit:
+
+1. **Manual.** A person starts the task and finishes it.
+2. **Repeated.** The same task returns again and again.
+3. **Automatable.** A script or a machine can run it.
+4. **Tactical.** The task clears today's symptom. It does not fix the
+   cause.
+5. **No enduring value.** The task ends and the system looks the same as
+   before.
+6. **Linear in growth.** The service grows and the task grows with it.
+   The team adds no investment.
+
+Trait 5 separates toil from useful manual work. Code review is manual
+and repeated, but it improves the code forever. It is not toil. Disk
+cleanup is manual and repeated, and the disk fills again next week. It
+is toil.
+
+Toil follows the service. Growth adds load without adding headcount:
+
+```text
+┌──────────────┐      ┌──────────────────────┐      ┌─────────────────────┐
+│ service 2×   │─────▶│ disk fills 2× sooner │─────▶│ cleanup 2× per week │
+└──────────────┘      └──────────────────────┘      └─────────────────────┘
+                                                               ▼
+                                                 same team, same hours,
+                                                 twice the manual work
+```
+
+Google SRE caps toil at 50% of an engineer's working week. Above that
+limit, no time is left for engineering work: fixes, design, automation.
+The cap is a measurable limit, not a slogan.
+
+```text
+NO LIMIT: TOIL AT 70%                CAPPED AT 50%
+═════════════════════                                     ═════════════
+┌───────────────────────────┐        ┌───────────────────────────┐
+│ toil        ▓▓▓▓▓▓░░░ 70% │        │ toil        ▓▓▓▓░░░░░ ≤50%│
+│ engineering ▓▓▓░░░░░░ 30% │        │ engineering ▓▓▓▓▓░░░░ ≥50%│
+├───────────────────────────┤        ├───────────────────────────┤
+│ the alert queue grows     │        │ one task removed a sprint │
+│ new bugs land every month │        │ the toil block shrinks    │
+└───────────────────────────┘        └───────────────────────────┘
+              │                                    │
+              ▼                                    ▼
+      no time left to fix            each sprint removes
+      the root cause                 one more manual task
+```
+
+How teams measure it:
+
+- Log every operational task for two weeks. Note the minutes.
+- Group the minutes by task. Rank the groups from largest to smallest.
+- Take the top group. That is the first target.
+
+The removal loop runs on one line:
+
+```text
+measure ──▶ pick the top task ──▶ automate it or fix its cause ──▶ toil drops ──▶ repeat
+```
+
+Automation is engineering work. It costs hours once and saves minutes
+every time after. Two cautions:
+
+- Automate only what repeats. A task that runs once a month for 5
+  minutes costs more to automate than it saves.
+- Monitor the automation. A cron job with no alert fails in silence, and
+  the failure arrives as a new incident.
+
+Not every manual task is toil. Incident review, design work, mentoring,
+and writing docs are manual and often repeated. They leave value behind:
+a fix, a decision, a skill. Do not label them toil.
+
+### Example:
+
+An on-call engineer works at a small online shop. The logging cluster
+fills the disk every Monday at 09:00. The alarm rings. The engineer
+opens a terminal and deletes old indexes by hand.
+
+```text
+BEFORE: EVERY MONDAY 09:00           AFTER: THE SAME MONDAY
+══════════════════════════           ══════════════════════
+┌───────────────────────────┐        ┌───────────────────────────┐
+│ 09:00 alarm: disk at 98%  │        │ 04:00 retention job runs  │
+│     │                     │        │ deletes indexes > 30 days │
+│     ▼                     │        │     │                     │
+│ 09:05 open terminal       │        │     ▼                     │
+│     │                     │        │ 09:00 no alarm, no person │
+│     ▼                     │        │     │                     │
+│ 10:30 disk at 60%         │        │     ▼                     │
+│     │                     │        │ Fri: dashboard stays flat │
+│     ▼                     │        │ disk curve, no page       │
+│ next Monday: same alarm   │        │ next month: same, no call │
+└───────────────────────────┘        └───────────────────────────┘
+```
+
+The Monday task passes all six tests:
+
+- Manual: the engineer runs every step.
+- Repeated: it returns every Monday.
+- Automatable: a retention policy and a cron job can do it.
+- Tactical: deletion clears the disk. It changes no setting.
+- No enduring value: nothing new exists after the cleanup.
+- Linear: the shop doubles traffic, the disk fills twice as fast.
+
+The math for one month:
+
+```text
+THE MATH, ONE MONTH
+════════════════════
+before   90 min × 4 runs        = 6 h manual work
+fix      4 h build + 30 min/mo  = 4.5 h in month 1
+payback  month 1: 6 h − 4.5 h   = 1.5 h saved
+         month 2 and later      = 5.5 h saved each month
+```
+
+The team does two things in one sprint:
+
+1. They add a cron job that deletes indexes older than 30 days. It runs
+   at 04:00. It posts a message to the team channel when it fails.
+2. They fix the cause. The app shipped with debug logging, and the log
+   volume doubled. The team sets the level to `info` and adds a check to
+   the deploy pipeline.
+
+The engineer spends the next Monday on a new feature. The toil budget
+stays under 50%, and the top task from the next measurement round
+becomes the next target.
+
+---
+
+day - 9
+
+## Tracer Bullet Development
+
+### Definition:
+
+**Tracer bullet development** builds one thin slice of a feature first. The
+slice crosses every layer of the system: screen, API, service, database. It
+runs on day one. The team then fills the gaps around the slice.
+
+The name comes from tracer ammunition. A tracer bullet leaves a visible
+trail. The shooter sees the flight path and corrects the aim. The software
+slice does the same job. It shows the real path of the data.
+
+The opposite approach is horizontal layering. The team finishes one layer
+before it starts the next. The first end-to-end run happens at the end.
+Integration risk waits there too.
+
+```text
+WITHOUT (HORIZONTAL LAYERS)          WITH (TRACER BULLET)
+one layer at a time                  one thin slice first
+═════════════════════════            ═════════════════════════
+┌───────────────────────┐            ┌───────────────────────┐
+│ week 1-2  UI layer    │            │ week 1: button on the │
+├───────────────────────┤            │ screen sends a real   │
+│ week 3   API layer    │            │ request to the API    │
+├───────────────────────┤            ├───────────────────────┤
+│ week 4   data layer   │            │ week 2: API writes    │
+├───────────────────────┤            │ one row, UI shows it  │
+│ week 5   integrate    │            ├───────────────────────┤
+└───────────┬───────────┘            │ week 3: fill the gaps │
+            ▼                        │ around the path       │
+  first end-to-end run               └───────────┬───────────┘
+  happens in week 5                              ▼
+  every surprise lands late          first end-to-end run in week 1
+```
+
+What the slice does for the team:
+
+- Proves the risky links first: authentication, service calls, schema
+  shapes, and the deployment path.
+- Gives reviewers a real thing to click in week one.
+- Marks the placeholder parts. Fake data, hard-coded IDs, and a plain
+  screen are fine at this stage.
+- Forces decisions early. Names, formats, and error shapes appear in
+  week one instead of week four.
+
+Two limits keep the pattern clear:
+
+- **Not a spike.** A spike answers one question and then gets deleted. A
+  tracer bullet stays and becomes part of the product.
+- **Not the whole feature.** The bullet covers one happy path. Error
+  states, empty states, and permission checks still need work. A team
+  that stops at the bullet builds a feature that works only on the
+  happy path.
+
+```text
+AFTER THE BULLET                  AFTER THE FILL-IN
+(one path works)                  (the feature works)
+════════════════                  ════════════════
+┌─────────────────────┐           ┌─────────────────────┐
+│ happy path    ✓     │           │ happy path    ✓     │
+│ error states   —    │           │ error states   ✓    │
+│ empty states   —    │    ──▶    │ empty states   ✓    │
+│ permissions    —    │           │ permissions    ✓    │
+│ retries        —    │           │ retries        ✓    │
+└─────────────────────┘           └─────────────────────┘
+     bullet alone                      bullet + fill-in
+```
+
+### Example:
+
+A team of three builds "usage report export" for a billing app. The
+deadline is four weeks. The two paths split on day one.
+
+```text
+WITHOUT (LAYERS)                WITH (TRACER BULLET)
+═══════════════════════════     ═══════════════════════════
+week 1  CSV engine              day 2   button exports 1 row
+week 2  date filters            day 3   Excel shows one column
+week 3  report page                     fix: semicolon, 1 hour
+week 4  integrate               week 2  add date range
+        │                       week 3  add grouping
+        ▼                       week 4  background job
+day 22  Excel opens the file
+        with one column
+        fix costs 3 days
+        buffer is gone
+```
+
+The hidden bug is the separator. The engine writes `a,b,c`. Indonesian
+Excel expects `a;b;c`. The layered team finds this in week 4, when the
+first person opens a real file. The fix costs three days, because the
+engine, the tests, and the docs all change together.
+
+The tracer team finds the same bug on day 3, with one row of data. The
+fix is one hour. The rest of the schedule absorbs it. The deadline holds.
+
+The flow of the first week on the tracer path:
+
+```text
+┌──────────────────┐
+│ button on screen │
+└────────┬─────────┘
+         ▼  real request
+┌──────────────────┐
+│ API handler      │
+└────────┬─────────┘
+         ▼  one row
+┌──────────────────┐
+│ database query   │
+└────────┬─────────┘
+         ▼
+┌──────────────────┐
+│ screen shows it  │
+└────────┬─────────┘
+         ▼
+            open the file → Excel, one column
+            one fix, one hour
+```
+
+The rule: build the roughest path that works end to end. Then improve
+that same path.
+---
+
+day - 10
+
+## The Fallacies of Distributed Computing
+
+### Definition:
+
+**The fallacies of distributed computing** are eight wrong
+assumptions about networks. L. Peter Deutsch wrote them in 1994
+at Sun Microsystems. The list names what programmers believe
+when code moves from one machine to many machines. Every
+assumption in the list fails at some point. A system built on a
+failed assumption fails with it.
+
+The eight assumptions:
+
+1. **The network is reliable.**
+2. **Latency is zero.**
+3. **Bandwidth is infinite.**
+4. **The network is secure.**
+5. **Topology doesn't change.**
+6. **There is one administrator.**
+7. **Transport cost is zero.**
+8. **The network is homogeneous.**
+
+On one machine, these assumptions mostly hold. Loopback is fast.
+It drops no packets. A local call costs one function jump. Code
+keeps these habits when it crosses the network. The network then
+breaks each habit at a different moment.
+
+```text
+WITHOUT FAILURE HANDLING           WITH FAILURE HANDLING
+════════════════════════           ═════════════════════
+┌─────────────┐                    ┌─────────────┐
+│ client call │                    │ client call │
+└──────┬──────┘                    └──────┬──────┘
+       │                                  │
+       ▼                                  ▼
+┌─────────────┐                    ┌─────────────┐
+│ send packet │                    │ send packet │
+└──────┬──────┘                    └──────┬──────┘
+       │                                  │
+       ▼                                  ▼
+┌─────────────┐                    ┌─────────────┐
+│ packet lost │                    │ packet lost │
+└──────┬──────┘                    └──────┬──────┘
+       │                                  │
+       ▼                                  ▼
+┌─────────────┐                    ┌─────────────┐
+│ wait forever│                    │ timeout 2s  │
+└──────┬──────┘                    └──────┬──────┘
+       │                                  │
+       ▼                                  ▼
+┌─────────────┐                    ┌─────────────┐
+│ thread hangs│                    │ retry once  │
+└──────┬──────┘                    └──────┬──────┘
+       │                                  │
+       ▼                                  ▼
+┌─────────────┐                    ┌─────────────┐
+│ all threads │                    │ give up,    │
+│ hang, app   │                    │ send error  │
+│ stops       │                    │ to client   │
+└──────┬──────┘                    └──────┬──────┘
+```
+
+Each assumption has a failure and a standard answer:
+
+- **Reliable network.** Packets drop and connections reset.
+  Answer: timeouts, retries with backoff, and idempotency keys.
+- **Zero latency.** Every hop adds delay. The average hides the
+  slow calls. Answer: measure p95 and p99, not the mean.
+- **Infinite bandwidth.** A large payload slows every other call
+  on the same path. Answer: compress, paginate, cap the size.
+- **Secure network.** A device on the path can read or change
+  data. Answer: TLS, authentication on every call, least
+  privilege.
+- **Fixed topology.** Instances start, stop, and move. Answer:
+  service discovery and health checks. Never hard-code an
+  address.
+- **One administrator.** Many teams own parts of the path.
+  Answer: contracts between services and clear ownership.
+- **Zero transport cost.** Serialization, memory copies, and
+  context switches cost CPU. Answer: measure the wire, not
+  only the logic.
+- **Homogeneous network.** Proxies, NAT boxes, and mobile
+  networks behave differently. Answer: test through real
+  paths.
+
+The list has no final fix. The fix is a habit. Treat every
+network call as a request that can fail, arrive late, arrive
+twice, or arrive changed. Design for those four cases first.
+Then add the standard defenses: timeouts, Exponential Backoff,
+Idempotency Keys, the Circuit Breaker Pattern, and Correlation
+IDs across services.
+
+### Example:
+
+**A checkout flow meets a silent network.** A shop runs a
+checkout API. The API calls a payment service in another
+availability zone. One morning a device between the two zones
+starts dropping packets for 60 seconds. The device sends no
+error. The packets just vanish. Neither service logs anything
+unusual.
+
+The naive checkout code calls the payment service without a
+timeout. The path dies at t=1s. Both versions face the same
+network. Only one survives it.
+
+```text
+WITHOUT A TIMEOUT                       WITH TIMEOUT + BREAKER
+═════════════════                       ══════════════════════
+t=0s  call payment, no timeout          t=0s  call payment, timeout 3s
+      │                                       │
+      ▼                                       ▼
+t=1s  packets drop, no reply            t=1s  packets drop, no reply
+      │                                       │
+      ▼                                       ▼
+t=2s  64 threads all wait               t=3s  timeout, retry once
+      │                                       │
+      ▼                                       ▼
+t=3s  worker pool empty                 t=4s  retry fails, breaker blocks
+      │                                       │
+      ▼                                       ▼
+t=10s clients retry, queue grows        t=4s  user sees 503 in 200ms
+      │                                       │
+      ▼                                       ▼
+t=60s path heals, replies flood in      t=19s probe fails, calls blocked
+      │                                       │
+      ▼                                       ▼
+t=61s payment limits the burst          t=60s path heals
+      │                                       │
+      ▼                                       ▼
+t=90s queue drains, still slow          t=75s probe passes, calls flow
+```
+
+The left path fails in four steps:
+
+1. At t=2s all 64 checkout threads wait on the payment call.
+2. At t=3s the worker pool is empty. New requests queue up.
+3. Clients time out and retry. The queue grows.
+4. At t=60s the path heals. A burst of old replies hits the
+   payment service at once. The payment service limits the
+   burst. Checkout stays slow for minutes after the network
+   recovered.
+
+The right path adds four defenses: a 3s timeout, one retry
+after 500ms, an idempotency key on every charge, and a breaker
+that blocks calls after repeated failures.
+
+```text
+checkout request
+├── call payment (timeout 3s, idempotency key K-1)
+│   ├── reply OK ──────▶ save charge, respond 200
+│   ├── timeout ───────▶ retry once after 500ms
+│   │   ├── reply OK ──▶ save charge, respond 200
+│   │   └── timeout ───▶ breaker blocks calls,
+│   │                    respond 503, try again later
+│   └── refused ───────▶ same path as timeout
+└── cart and stock calls keep their own workers
+```
+
+The retry carries one risk. The first request may have reached
+the payment service. Only the reply was lost. The retry would
+charge twice. The idempotency key stops that. The payment
+service remembers key K-1 and returns the first result.
+
+At t=4s the user sees "try again later" after 200ms. Cart and
+stock still answer. The breaker probes every 15s. At t=75s the
+probe passes and full traffic resumes. No operator acts.
+
+The network failed for 60 seconds. The naive checkout failed
+for minutes more and needed a restart to clear the queue. The
+hardened checkout failed for 4 seconds per request and
+recovered alone.
+
+The numbers in this example are a scenario. Real values come
+from measurement. Start with a timeout above p99 latency and
+below the patience of the client.
+
+---
+
+day - 11
+
+## Infrastructure as Code (IaC)
+
+### Definition:
+
+**Infrastructure as Code (IaC)** means you describe infrastructure in files.
+Servers, networks, and databases become lines of code. A tool reads the
+files. The tool creates the real resources to match the files.
+
+Manual setup leaves no record. You click in the cloud console. The resource
+exists. Only the person who clicked knows the settings. The next environment
+becomes a copy, and some settings are missing.
+
+```text
+MANUAL SETUP                         INFRASTRUCTURE AS CODE
+(click the console)                  (files in git, tool applies)
+═══════════════════                  ══════════════════════════════
+┌────────────────────┐               ┌────────────────────┐
+│ person clicks      │               │ main.tf defines    │
+│ the console        │               │ the resources      │
+└─────────┬──────────┘               └─────────┬──────────┘
+          ▼                                    ▼
+┌────────────────────┐               ┌────────────────────┐
+│ resource exists    │               │ plan prints the    │
+│ no record of the   │               │ diff for review    │
+│ settings           │               └─────────┬──────────┘
+└─────────┬──────────┘                         ▼
+          ▼                                    ┌────────────────────┐
+┌────────────────────┐                         │ apply creates the  │
+│ next environment = │                         │ real resources     │
+│ a copy with gaps   │                         └────────────────────┘
+└────────────────────┘
+```
+
+The team stores the files in git. The team reviews them like any other code
+change. Two styles describe the work:
+
+- **Imperative.** The file lists steps in order: create A, then attach B.
+  Ansible playbooks and shell scripts work this way. The tool runs the steps
+  in order. If a step fails halfway, the machine stays in a half-made state.
+- **Declarative.** The file lists the end state: this server exists, this
+  rule is open. Terraform, AWS CloudFormation, and Kubernetes manifests work
+  this way. The tool compares the file with reality. It plans the changes.
+  It runs only what is missing.
+
+The core loop uses two commands, plan and apply:
+
+```text
+┌───────────┐
+│  main.tf  │   files in git
+└─────┬─────┘
+      ▼
+┌───────────┐ diff      ┌────────────────┐
+│ plan      │──────────▶│ reviewer or CI │
+└─────┬─────┘           │ approves       │
+      │                 └───────┬────────┘
+      │ no change               │ approved
+      ▼                         ▼
+┌───────────┐           ┌────────────────┐
+│ do nothing│           │ apply          │
+└─────┬─────┘           └───────┬────────┘
+                                ▼
+                       ┌───────────────────┐
+                       │ real resources    │
+                       │ match the files   │
+                       └───────────────────┘
+```
+
+`plan` changes nothing. It prints the diff. Read the diff before every
+`apply`.
+
+**The state file.** The tool keeps a state file. The file maps each resource
+in the config to a real ID in the cloud: `aws_instance.web → i-0a4f2c91`.
+Without state, the tool cannot know what it created before. It would create
+duplicates.
+
+State carries four risks:
+
+- **Secrets.** Passwords in config appear in state as plain text. Keep state
+  remote, encrypted, and access-controlled. Read real secrets from a secret
+  manager at apply time.
+- **Concurrency.** Two applies that write the same state at once lose
+  changes. State locking prevents this. Terraform 1.11+ locks S3 state
+  natively with `use_lockfile = true`. The old DynamoDB lock table is
+  deprecated.
+- **Size.** One large state file locks every resource and slows every plan.
+  Some teams alert when a state file passes 10 MB. They split state by
+  environment and component.
+- **Scope.** Keep one state per environment. A dev apply must never touch
+  prod.
+
+**Drift.** Drift is the gap between the file and the real resource. A person
+opens port 22 in the console. The file still says 443 only. The next
+`terraform plan -refresh-only` shows the gap. The team then re-applies the
+file, or imports the change into the file.
+
+```text
+DRIFT: THE FILE AND THE REAL RESOURCE DISAGREE
+═══════════════════════════════════════════════
+day 1   file says: port 443 only           real: port 443 open
+day 2   someone opens port 22 in console   real: 443 and 22
+        │
+        ▼
+        terraform plan -refresh-only
+        │
+        ├─▶ prints: + port 22 (not in the file)
+        ▼
+        terraform apply
+        │
+        ▼
+        file and reality match again
+```
+
+**Cost and guardrails.** IaC adds work. Someone must write and maintain the
+files. The files also destroy resources fast. One wrong `destroy` on prod
+state removes the whole environment. Teams add guardrails:
+
+- Run `plan` in CI on every pull request. Review the diff like code.
+- Apply to prod only from CI, with short-lived credentials.
+- Keep prod state read-only for most people.
+- Turn on state versioning. A bad apply can then restore an older state.
+
+**GitOps** extends the same idea. Git holds the files. A controller watches
+git and applies changes continuously. The repository stays the single source
+of truth.
+
+### Example:
+
+An online shop has one staging environment. On Monday the product manager
+asks for a copy of staging. The team needs it for a campaign test.
+
+**Without IaC:**
+
+```text
+WITHOUT IaC                                 WITH IaC
+═══════════════════                         ══════════════════════════
+Mon 09:00  open the console                 Tue 09:00  copy staging to campaign
+           create 12 servers by hand                   change 3 values
+                  │                                           │
+                  ▼                                           ▼
+Mon 13:00  copy settings from notes         Tue 09:10  open a pull request
+Mon 15:00  miss the log retention rule      Tue 09:15  CI runs plan
+                  │                         Tue 09:20  reviewer approves
+                  ▼                         Tue 09:25  CI runs apply
+Mon 17:00  environment works                                  │
+           settings differ from staging                       ▼
+                  │                         Tue 09:40  environment ready
+                  ▼                                    identical to staging
+Wed        campaign test fails
+           one service is blocked
+```
+
+The manual path fills a full workday. The copy misses the log rule and one
+security group rule. The campaign test fails on Wednesday. The engineer
+spends half a day on the wrong problem.
+
+**With IaC:** the team keeps two directories in one repository:
+
+```text
+repo/
+├── modules/
+│   ├── server/        # shared server definition
+│   └── database/      # shared database definition
+└── envs/
+    ├── staging/       # staging values
+    └── campaign/      # new environment values
+```
+
+The engineer copies `envs/staging` to `envs/campaign` and changes three
+values. CI runs plan. The reviewer approves the diff. CI runs apply. The
+environment is ready in 40 minutes, and it matches staging by default.
+
+The copy works because both environments call the same module. A fix to
+`modules/server` reaches every environment on the next apply.
+
+The second case is drift. At 23:00 on Friday, an engineer opens port 22 on
+the production security group. The engineer plans to close it Monday.
+
+```text
+WITH IaC                                WITHOUT IaC
+════════                                ═══════════
+Mon 09:00  plan shows + port 22         Mon 09:00  nobody checks
+                  │                                       │
+                  ▼                                       ▼
+           team closes it in 5 min                 port 22 stays open
+                  │                                       │
+                  ▼                                       ▼
+           audit shows a clean week                scan finds an open
+                                                   port in week 3
+```
+
+The rule: the file is the source of truth. If reality and the file
+disagree, fix one of them on the same day.
+
+---
+
+day - 14
+
+## Canary Release
+
+### Definition:
+
+**A canary release** puts a new version in front of a small part of the
+traffic first. The team watches health signals on that part. The team
+raises the share step by step. The team stops or rolls back at any step.
+
+The name comes from coal mines. Workers carried a small bird into the
+mine. The bird reacted to bad air first. The bird warned the workers
+early. A canary release does the same job for software. A small cohort
+finds the fault first.
+
+Four parts make the release work:
+
+1. **Traffic split.** A router sends a fixed share of requests to the
+   new version. The share can be a percent, a region, a device type, or
+   a user group.
+2. **Health signals.** The team watches error rate, latency percentiles
+   (p50, p95, p99), saturation, and crash reports. The team compares
+   the new cohort against the old cohort.
+3. **Stop rule.** The team defines the stop threshold before the deploy.
+   One common rule: error rate above twice the baseline for five
+   minutes means rollback starts automatically.
+4. **Rollback path.** One action returns all traffic to the old version.
+   The team tests this path before the release. An untested rollback
+   often fails when the team needs it most.
+
+```text
+WITHOUT CANARY                 WITH CANARY RELEASE
+all traffic at once            small share first
+══════════════════════════     ══════════════════════════
+┌────────────────────────┐     ┌────────────────────────┐
+│ all users -> v2        │     │ 95% of users -> v1     │
+│ v2 has a bug           │     │ 5% of users  -> v2     │
+│ error rate hits 20%    │     │ watch error rate       │
+│ for every user         │     │ watch latency p99      │
+└───────────┬────────────┘     └───────────┬────────────┘
+            ▼                                ▼
+  users find the bug first       metrics find the bug first
+  rollback after damage          rollback before damage
+```
+
+The traffic share grows in stages:
+
+```text
+v1 100%
+   │
+   ▼
+v1 99% / v2 1% ──▶ v1 90% / v2 10% ──▶ v1 50% / v2 50% ──▶ v2 100%
+        │                  │                    │
+        └──── any stage fails ───────────────────┘
+                              ▼
+                    rollback to v1, stop here
+```
+
+A canary release differs from two neighbouring practices:
+
+- **Blue-green deployment** flips all traffic to the new environment in
+  one switch. Rollback is instant. But the new version meets full
+  production load with no warning stage. A canary release gives the
+  warning. It runs two versions side by side during the rollout.
+- **A/B test** measures user behaviour for a product hypothesis. A
+  canary release measures technical health. Both practices split
+  traffic. The goal and the decision rule differ: an A/B test keeps the
+  variant users prefer, a canary release stops when the error rate
+  rises.
+
+Three limits matter:
+
+- **A small cohort hides rare faults.** A bug that strikes one request
+  in ten thousand may never appear in a 1% cohort. Each stage must run
+  long enough to collect real samples.
+- **Code rolls back. Data does not.** A database migration runs
+  forward. A code rollback cannot undo a changed schema. The safe
+  pattern is expand and contract: add the new column, backfill it,
+  switch reads, then drop the old column in a later release.
+- **The cohort must resemble real traffic.** One region or one device
+  type can miss the fault. A representative split finds faults a
+  corner-case split misses.
+
+### Example:
+
+A payments team ships v2 of a checkout service. The change rewrites the
+currency conversion. In a previous release, a currency bug reached all
+users. Support handled failed checkouts for six hours.
+
+This time the team uses a canary release. The router sends traffic by
+percent. The stop rule is automatic: error rate above twice the
+baseline for five minutes triggers rollback with no human approval.
+
+```text
+┌──────────────────────────────┐
+│ deploy v2 to the fleet       │
+│ route 1% traffic to v2       │
+└──────────────┬───────────────┘
+               ▼
+┌──────────────────────────────┐
+│ watch 30 minutes             │
+│ error rate, p99 latency,     │
+│ crash reports on 1% cohort   │
+└──────────────┬───────────────┘
+               ▼
+┌──────────────────────────────┐
+│ healthy?                     │
+│ yes -> 10%, then 50%, 100%   │
+│ no  -> stop and roll back    │
+└──────────────────────────────┘
+```
+
+The stages run as planned:
+
+- **Stage 1, 1% for 30 minutes.** Error rate matches v1. Latency p99
+  sits 40 ms above baseline. The team continues.
+- **Stage 2, 10% for one hour.** At minute 12, the v2 error rate
+  climbs to three times the baseline. The automatic rollback fires.
+  All traffic returns to v1 in under a minute.
+- **Result.** Users in the 10% cohort saw failures for roughly twelve
+  minutes. The other 90% saw nothing. Support received two reports
+  instead of a six-hour incident.
+
+The postmortem found the cause. The new conversion code returned a
+null currency field for one payment method. The 10% stage caught it.
+The team fixed the null case, retested with the same canary plan the
+next week, and completed all four stages.
+
+The rule is short: release small, watch real traffic, decide with
+numbers, roll back fast.
+
+---
