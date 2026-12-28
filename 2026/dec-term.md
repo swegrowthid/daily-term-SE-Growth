@@ -2766,3 +2766,80 @@ Send very late data to a side output.
 Skip idle partitions in the global minimum.
 
 ---
+
+day - 28
+
+## Gradient Checkpointing
+
+### Definition:
+
+**Gradient checkpointing** is a memory saving method for training a neural network.
+
+The training loop works in two passes. The forward pass computes the output. The backward pass computes the gradients. The backward pass needs the intermediate values from the forward pass. These values are called activations.
+
+Without checkpointing, every activation stays in GPU memory. Memory grows with batch size, sequence length, and model depth. One large activation per layer can exhaust GPU memory.
+
+With checkpointing, you keep only the input of each segment. You delete the intermediate activations. In the backward pass, you recompute the deleted activations. Then you compute the gradients. You discard the recomputed activations. You repeat this for every segment.
+
+Checkpointing trades compute for memory. The model runs slower. Memory use falls sharply. The team can train a bigger model or a bigger batch on the same GPU.
+
+```text
+WITHOUT CHECKPOINTING              WITH CHECKPOINTING
+keep every activation              keep segment inputs only
+══════════════════════════         ═══════════════════════════
+ ┌─────┐ ┌─────┐ ┌─────┐           ┌─────┐ ┌─────┐ ┌─────┐
+ │ L1  │ │ L2  │ │ L3  │           │ L1  │ │ L2  │ │ L3  │
+ └──┬──┘ └──┬──┘ └──┬──┘           └──┬──┘ └──┬──┘ └──┬──┘
+    │       │       │                 │       │       │
+    ▼       ▼       ▼                 ▼       ▼       ▼
+ kept    kept    kept              input   input   input
+ memory grows each layer           memory stays flat
+ one segment per layer             recompute on backward
+```
+
+The classic result comes from the paper "Training Deep Nets with Sublinear Memory Cost" (2018). With checkpointing at every layer, activation memory grows with the square root of depth. A model with L layers keeps about √L activations. The paper reports about 30% extra compute for a very large memory saving.
+
+The trade depends on where you place the checkpoints. Checkpoint every layer saves the most memory. Checkpoint every second layer saves less memory and costs less time. Selective checkpointing recomputes only the expensive activations, such as the attention scores in FlashAttention. Vera Rubin era GPU memory makes the choice harder. Weight and optimizer memory shrink per parameter. Activation memory does not.
+
+Three numbers decide the choice. First, peak GPU memory without checkpointing. Second, the extra runtime with checkpointing. Third, the batch size or model size the memory saving unlocks. If the GPU fits the model comfortably, do not checkpoint. Recompute only pays when memory blocks a bigger model or batch.
+
+Checkpointing changes one more property. Recomputed values must match the original values. Random operations such as dropout break the match. The framework records the random state and replays it. If replay fails, gradients go wrong in silence.
+
+Hugging Face Transformers exposes this as `gradient_checkpointing_enable()`. PyTorch exposes `torch.utils.checkpoint.checkpoint`. Both follow the same rule: keep the input, delete the middle, recompute on backward.
+
+### Example:
+
+A team trains a 7B language model. The GPU has 80 GB. One training step uses this memory:
+
+```text
+weights (bf16)            14 GB
+gradients (bf16)           14 GB
+Adam state                56 GB
+activations               12 GB
+------------
+total                     96 GB  >  80 GB GPU -> out of memory
+```
+
+The job crashes before step one ends. The team has two options. Option 1 buys a bigger GPU. Option 2 checkpoints activations. The team picks checkpointing.
+
+With one checkpoint per layer, activation memory falls from 12 GB to about 3 GB. Three lines of code change:
+
+```python
+model.gradient_checkpointing_enable()
+```
+
+Step time rises from 0.90 s to about 1.20 s. Compute cost grows by about 33%. Total memory drops to 87 GB, still above 80 GB. Checkpointing alone does not fix the job. The team combines it with ZeRO stage 3. Memory per GPU falls to about 15 GB total. The batch size doubles.
+
+```text
+WITHOUT                          WITH
+══════                           ════
+ step 1 forward                  step 1 forward
+   keep 12 GB activations          keep 3 GB checkpoints
+ step 1 backward                 step 1 backward
+   read kept activations           recompute activations
+   crash: out of memory            grads OK, step time +33%
+```
+
+The rule is short. Keep segment inputs. Delete the activations inside. Recompute them on backward. Pay about 30% extra time. Gain the memory to train a bigger model or a bigger batch.
+
+---
