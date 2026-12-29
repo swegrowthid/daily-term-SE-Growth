@@ -2843,3 +2843,135 @@ WITHOUT                          WITH
 The rule is short. Keep segment inputs. Delete the activations inside. Recompute them on backward. Pay about 30% extra time. Gain the memory to train a bigger model or a bigger batch.
 
 ---
+
+day - 29
+
+## Segment Tree
+
+### Definition:
+
+**Segment tree** is a binary tree built over an array.
+Each node stores one aggregate value for one segment of the array.
+A leaf node holds a single array value.
+An internal node stores the result of a merge operation on its two children.
+Common aggregates are sum, minimum, maximum, and count.
+
+The tree answers range queries fast.
+The tree also accepts point updates fast.
+One update changes one leaf.
+The tree then recomputes every ancestor up to the root.
+
+```text
+array:  [5] [2] [7] [1] [9] [3] [4] [6]        total = 37
+
+                     [0..7] = 37
+                    /          \
+             [0..3] = 15        [4..7] = 22
+             /        \         /        \
+       [0..1] = 7  [2..3] = 8  [4..5] = 12  [6..7] = 10
+          /  \        /  \        /  \        /  \
+       [0]=5 [1]=2 [2]=7 [3]=1 [4]=9 [5]=3 [6]=4 [7]=6
+```
+
+A query splits the range into a few tree nodes.
+Each node covers one exact part of the range.
+The code merges the node values into the answer.
+A range over n values touches only O(log n) nodes.
+
+```text
+WITHOUT — scan the array          WITH — segment tree
+query sum [l..r]: scan each       query sum [l..r]: visit
+┌────────────────────────────┐    ┌────────────────────────────┐
+│ value in range, 1 by 1     │    │ O(log n) nodes, merge them │
+│ work = range length        │    │ work = tree depth          │
+└────────────────────────────┘    └────────────────────────────┘
+```
+
+Three designs compete for range sum:
+
+- **Scan.** The query reads every value in the range. Query cost is O(range length). Update cost is O(1).
+- **Prefix sums.** The query reads two stored sums. Query cost is O(1). One point update rewrites every prefix after that point. Update cost is O(n).
+- **Segment tree.** Query cost is O(log n). Update cost is O(log n). Memory cost is O(n).
+
+The merge operation must be associative.
+Sum, min, and max satisfy this rule.
+String concatenation also satisfies this rule, if the code keeps the segment order.
+
+The tree has two limits.
+The array size is fixed at build time.
+Insert or delete in the middle forces a rebuild.
+The merge operation must stay associative.
+A non-associative operation breaks the tree.
+
+One neighbor deserves a note.
+A Fenwick tree (binary indexed tree) gives similar costs with less memory.
+Fenwick trees answer prefix aggregates.
+Segment trees answer any range.
+Segment trees also support aggregates such as min on any range.
+
+### Example:
+
+A finance dashboard stores revenue per minute for one year.
+The array holds 365 × 24 × 60 = 525,600 values.
+The dashboard asks range sums thousands of times per minute.
+Finance also corrects single minutes after review.
+
+The scan design reads 10,080 values for a 7-day query.
+The segment tree visits about 20 nodes for the same query.
+A correction updates about 19 ancestors in the tree.
+A prefix sum design rewrites about 262,800 entries for the same correction.
+
+```text
+operation            scan            segment tree
+7-day sum query      10,080 reads    ~20 node visits
+point correction     1 write         ~19 node updates
+```
+
+A small trace shows the mechanism.
+The array is [5, 2, 7, 1, 9, 3, 4, 6].
+The dashboard asks for the sum of indexes 1 to 5.
+The tree splits the range into three nodes.
+
+```text
+sum[1..5] = node[1..1] + node[2..3] + node[4..5]
+          = 2          + 8          + 12
+          = 22
+```
+
+Finance then corrects index 2 from 7 to 11.
+The leaf changes.
+The tree recomputes the path to the root.
+
+```text
+┌──────────────────────────────────┐
+│ a[2]: 7 -> 11                    │
+└─────────────────┬────────────────┘
+                  ▼
+┌──────────────────────────────────┐
+│ leaf [2] = 11                    │
+└─────────────────┬────────────────┘
+                  ▼
+┌──────────────────────────────────┐
+│ [2..3] = 11 + 1 = 12             │
+└─────────────────┬────────────────┘
+                  ▼
+┌──────────────────────────────────┐
+│ [0..3] = 7 + 12 = 19             │
+└─────────────────┬────────────────┘
+                  ▼
+┌──────────────────────────────────┐
+│ [0..7] = 19 + 22 = 41            │
+└──────────────────────────────────┘
+```
+
+The root now holds 41.
+The old total was 37.
+The correction added 4, and the total moved by 4.
+Every later query reads the corrected values.
+
+The rule is short.
+Store one aggregate per segment.
+Split a range query into O(log n) nodes.
+Update one leaf and recompute its ancestors.
+
+---
