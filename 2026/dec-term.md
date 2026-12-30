@@ -2975,3 +2975,292 @@ Split a range query into O(log n) nodes.
 Update one leaf and recompute its ancestors.
 
 ---
+
+day - 30
+
+## Count-Min Sketch
+
+### Definition:
+
+**A Count-Min Sketch** estimates the frequency of items in a stream.
+The sketch keeps a fixed grid of counters.
+The sketch stores no keys.
+The sketch answers one query type.
+The system gives the sketch one known key.
+The sketch returns an estimated count for that key.
+
+An exact hash map stores one entry per distinct key.
+Memory grows with the number of distinct keys.
+A stream with ten million clients needs ten million entries.
+The map size sets the memory bill.
+
+The sketch fixes the memory bill in advance.
+The grid has W columns and D rows.
+W is the width.
+D is the depth.
+The grid holds W × D counters.
+The system picks D hash functions.
+Each hash function maps a key to one column in its row.
+
+Update works in D steps. One step runs per row.
+The system hashes the key with hash function i.
+The system increments cell (i, h_i(key)).
+The system repeats this step for every row.
+
+Query also works in D steps.
+The system reads the D cells for the key.
+The system returns the minimum value.
+The minimum is the estimate.
+
+```text
+WITHOUT — EXACT MAP                  WITH — COUNT-MIN SKETCH
+═══════════════════                 ═══════════════════════
+┌──────────────────────────┐       ┌──────────────────────────┐
+│ store every key in a map │       │ fixed W x D grid         │
+│ key -> exact count       │       │ hash item D times        │
+└────────────┬─────────────┘       └────────────┬─────────────┘
+             │                                  │
+             ▼                                  ▼
+┌──────────────────────────┐       ┌──────────────────────────┐
+│ 10M keys = 10M entries   │       │ counters only, no keys   │
+│ memory grows with keys   │       │ estimate = min of D      │
+└────────────┬─────────────┘       └────────────┬─────────────┘
+             │                                  │
+             ▼                                  ▼
+┌──────────────────────────┐       ┌──────────────────────────┐
+│ exact answer             │       │ never under-counts       │
+│ memory unbounded         │       │ small over-count possible│
+└──────────────────────────┘       └──────────────────────────┘
+```
+
+The minimum rule needs one explanation.
+Collisions only add counts.
+Two keys can hash to the same cell.
+Each key adds its own increments to that cell.
+No key ever subtracts from a cell.
+So every row gives an over-estimate.
+No row gives an under-estimate.
+The minimum row sits closest to the true count.
+The estimate never falls below the true count.
+
+Not every row carries the same collision.
+Key A can collide with key B in row 1.
+Key A can collide with key C in row 2.
+Row 3 can stay clean for key A.
+The minimum picks the cleanest row.
+D rows give D different collision sets.
+One clean row is often enough.
+More rows lower the chance that all rows collide.
+
+The grid size sets an error bound.
+Let N be the total number of increments.
+The width is w = ceil(e / ε).
+The depth is d = ceil(ln(1 / δ)).
+With probability at least 1 − δ, the estimate stays
+at or below f(x) + εN.
+f(x) is the true count of key x.
+
+Read the bound with care.
+ε is a fraction of the total stream N.
+ε × N is an absolute error in counts.
+The bound grows when N grows.
+A wide sketch separates heavy keys well.
+A wide sketch cannot separate two rare keys
+when the stream is very large.
+
+One numeric case shows the scale.
+Take ε = 0.001 and δ = 0.01.
+The width is ceil(e / 0.001) = 2,719.
+The depth is ceil(ln(100)) = 5.
+The grid holds 2,719 × 5 = 13,595 counters.
+At 4 bytes per counter, the grid needs about 54 KB.
+With N = 10,000,000, the bound is εN = 10,000.
+The sketch tells a key with 1,000,000 hits
+from a key with 10,000 hits.
+The sketch cannot tell 12 hits from 20 hits.
+
+Width and depth trade against cost.
+A wider grid causes fewer collisions.
+A wider grid uses more memory.
+A deeper grid lowers the failure chance.
+A deeper grid makes each update slower.
+Each event increments D cells.
+Ingest pays D operations per event.
+
+Four neighbors solve four different problems:
+
+```text
+structure          question it answers              error       keys stored
+exact hash map     count of one key                 none        all keys
+Bloom filter       was this key seen at all?        false hits  no
+HyperLogLog        how many distinct keys exist?    approx.     no
+Count-Min Sketch   how often did this key occur?    over-count  no
+```
+
+A Bloom filter answers membership only.
+A HyperLogLog sketch answers distinct count only.
+Neither sketch answers the frequency of one key.
+The Count-Min Sketch answers that one question.
+The sketch pays for the answer with a small over-count.
+
+One variant improves the estimate.
+Conservative update increments only the minimum cells.
+Steps: read the D cells for the key.
+Find the minimum value m.
+Increment only the cells that hold value m.
+Other cells stay unchanged.
+Colliding keys then pollute fewer cells.
+The estimate improves on skewed streams.
+The update cost rises a little.
+
+The sketch has clear limits.
+
+- **No key list.** The grid holds counters only.
+  The system cannot read keys back from the grid.
+  A user must supply the key for each query.
+- **One-sided error.** Estimates run high or exact.
+  Estimates never run low.
+- **No deletions.** Standard counters only increment.
+  A delete breaks the one-sided guarantee.
+  The signed Count Sketch variant handles updates
+  with a different rule and a two-sided error.
+- **Hash quality matters.** Correlated hash functions
+  create correlated collisions.
+  Correlated collisions defeat the minimum rule.
+- **Counter overflow.** A small counter saturates
+  on a very long stream.
+  Pick the counter width for the stream length,
+  or reset the grid per time window.
+
+Use the sketch when the key set is huge.
+Use the sketch when memory must stay fixed.
+Use the sketch when a small over-count is acceptable.
+Do not use the sketch when the answer must be exact.
+Do not use the sketch to list keys by itself.
+
+### Example:
+
+An API gateway tracks request volume per client.
+Client identifiers arrive from many tenants.
+The key set grows past ten million clients.
+An exact map grows with every new client.
+The team installs a Count-Min Sketch at the gateway.
+The grid has W = 4 columns and D = 3 rows.
+The small grid exists for hand tracing.
+Production grids use thousands of columns.
+
+Four clients appear in the trace.
+L is /login traffic from client L.
+S is /search traffic from a second client.
+C is /checkout traffic from a third client.
+P is /profile traffic from a fourth client.
+Hash functions map each client to one column per row.
+
+```text
+client   h1   h2   h3    true count in trace
+  L       0    1    2          5
+  S       0    3    1          3
+  C       2    1    3          1
+  P       3    0    2          1
+```
+
+Watch the collisions in the table.
+L and S share column 0 in row 1.
+L and C share column 1 in row 2.
+L and P share column 2 in row 3.
+Each pair collides in exactly one row.
+No pair collides in all three rows.
+
+The gateway receives 10 events in this order:
+
+```text
+L  S  L  C  L  S  P  L  S  L
+5x L, 3x S, 1x C, 1x P. Total N = 10.
+```
+
+Each event increments 3 cells, one per row.
+After 10 events, the grid holds these values:
+
+```text
+row 1: [8, 0, 1, 1]
+row 2: [1, 6, 0, 3]
+row 3: [0, 3, 6, 1]
+```
+
+Row 1 shows the first collision.
+Cell (1, 0) holds 8.
+L contributed 5 increments to that cell.
+S contributed 3 increments to that cell.
+5 + 3 = 8.
+The cell mixes two clients.
+No single client owns the full value 8.
+
+A query reads one cell per row.
+The answer is the minimum of the three cells.
+
+```text
+query(L): h = (0,1,2)  cells 8, 6, 6  min = 6   true 5
+query(S): h = (0,3,1)  cells 8, 3, 3  min = 3   true 3
+query(C): h = (2,1,3)  cells 1, 6, 1  min = 1   true 1
+query(P): h = (3,0,2)  cells 1, 1, 6  min = 1   true 1
+```
+
+S, C, and P come back exact.
+Each of those clients owns one clean row.
+The clean row sets the minimum.
+L comes back high by 1.
+Every row for L carries one collision.
+Row 1 adds S. Row 2 adds C. Row 3 adds P.
+The minimum cell still holds one extra count.
+The sketch over-counts L by 1 and never under-counts.
+
+An unseen client also works.
+Client X hashes to columns (1, 2, 0).
+The cells hold 0, 0, and 0.
+The estimate is 0.
+The true count is 0.
+The sketch invents no hits for X in this trace.
+
+```text
+WITHOUT SKETCH                       WITH SKETCH
+════════════════                     ═══════════
+┌──────────────────────┐             ┌──────────────────────┐
+│ one map entry        │             │ same 12 cells        │
+│ per distinct client  │             │ for any client count │
+└──────────┬───────────┘             └──────────┬───────────┘
+           ▼                                    ▼
+   memory grows with                  memory stays fixed
+   10M clients                       query needs the key
+           │                                    │
+           ▼                                    ▼
+   exact count,                      exact for S, C, P
+   unbounded memory                  L high by 1, alarm ok
+└──────────────────────┘             └──────────────────────┘
+```
+
+The trace uses a tiny grid.
+A production sketch needs a wider grid.
+Wider grids cut collision rates sharply.
+The error bound from the definition applies.
+With ε = 0.001 and N = 10,000,000,
+the error stays at or below 10,000 with
+probability at least 99 percent at depth 5.
+The gateway flags heavy clients reliably.
+The gateway cannot rank rare clients by this sketch.
+
+One operational limit remains.
+The sketch stores no client identifiers.
+The gateway cannot list heavy clients from the grid.
+The team keeps a candidate list from sampled logs.
+The gateway queries the sketch once per candidate.
+The sketch returns full-stream estimates
+for those sampled candidates.
+
+The rule is short.
+Hash each key D times.
+Increment one cell per row.
+Answer a query with the minimum cell.
+Accept a small over-count.
+Keep memory fixed while the stream grows.
+
+---
