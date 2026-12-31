@@ -3264,3 +3264,231 @@ Accept a small over-count.
 Keep memory fixed while the stream grows.
 
 ---
+
+day - 31
+
+## Backplane
+
+### Definition:
+
+A **backplane** is the shared communication layer that connects the
+parts of one distributed system. Server processes publish events on
+it. Other processes subscribe. The backplane carries fan-out, presence,
+and the shared state that servers keep in sync.
+
+Every node must agree on the same backplane. One node on a different
+backplane is invisible to the others. It still serves traffic. It
+just misses every other node's updates.
+
+The word comes from hardware. A physical backplane is a board that
+connects slots and cards inside one chassis. Each card plugs into the
+same shared bus. Software borrowed the shape.
+
+The point of a backplane is consistency, not transport. Redis Pub/Sub
+moves bytes. Kafka moves bytes. What makes it a backplane is the
+contract: every node the backplane trusts hears every update the
+backplane accepts.
+
+A backplane must order updates the same way for every node. If two
+nodes see the events in different orders, they diverge. A total
+order avoids this. A per-key order also avoids this when keys never
+interact. The guarantee has to be explicit. Many backplanes state
+only at-least-once delivery and leave ordering to the consumer.
+
+A backplane also carries membership. Nodes join. Nodes leave. Nodes
+die. The backplane tells survivors who is still alive and who
+stopped. Without that, each node keeps a stale view of the cluster.
+That stale view becomes wrong routing, double work, and lost updates.
+
+WITHOUT a backplane, each node keeps its own state. Nodes diverge.
+WITH a backplane, one ordered log feeds every node. Nodes converge.
+
+```text
+THE SHAPE — isolated nodes vs one shared log
+
+WITHOUT A BACKPLANE                WITH A BACKPLANE
+───────────────────                ─────────────────
+
+┌──────────┐                       ┌──────────┐
+│  node 1  │                       │  node 1  │◄──┐
+│  state A │                       │  state X │   │
+└──────────┘                       └──────────┘   │
+┌──────────┐                       ┌──────────┐   │
+│  node 2  │                       │  node 2  │◄──┤
+│  state B │                       │  state X │   │
+└──────────┘                       └──────────┘   │
+┌──────────┐                       ┌──────────┐   │
+│  node 3  │                       │  node 3  │◄──┘
+│  state C │                       │  state X │
+└──────────┘                       └──────────┘
+                                     ▲
+no path between nodes                one ordered stream
+states drift apart                   every node replays
+                                     the same history
+```
+
+The classic backplane is a message bus.
+Products such as Redis Pub/Sub, NATS, Kafka, and RabbitMQ provide
+the transport. The team picks one and writes the contract.
+
+A second family stores state, not events. etcd, Consul, and
+ZooKeeper hold versioned keys. Nodes watch the keys. A write bumps
+the version. Every watcher sees the new value in the same order.
+This is a state backplane. It suits leader election, config, and
+service discovery. It does not suit high-rate event streams.
+
+A third family is a database the nodes all trust. A change-data
+stream or a logical replication slot feeds the nodes. Each node
+applies the same row changes in the same order. The database is
+the backplane. This shape is simple. It is also a single point of
+load and failure for every node.
+
+Choosing wrong hurts fast.
+
+```text
+THREE WAYS TO BUILD ONE
+BACKPLANE TYPES — three contract shapes
+
+MESSAGE BUS (event backplane)
+transport: Redis Pub/Sub, NATS, Kafka, RabbitMQ ----------------------
+  topics, queues, ordered partitions
+  best for: fan-out, presence, event sync
+  risk: at-least-once, ordering unstated
+
+STATE STORE (state backplane)
+store: etcd, Consul, ZooKeeper ---------------------------------------
+  versioned keys, watches, leases
+  best for: leader election, config, discovery
+  risk: write rate limits, watch storms
+
+SHARED DATABASE (data backplane)
+source: primary DB, CDC stream, replica slot -------------------------
+  row changes applied in order by every node
+  best for: small clusters, simple mental model
+  risk: one hot primary, one failure domain
+```
+
+The real choice is ordering and durability.
+A backplane that drops messages silently will lose updates.
+A backplane that reorders silently will corrupt state.
+
+Durability has three levels.
+
+```text
+THE DELIVERY CONTRACT
+DURABILITY — what survives a backplane outage
+
+at-most-once
+  fire and forget. a crash loses the update.
+  nodes diverge until the next resync.
+  use: presence, typing indicators, best-effort hints
+
+at-least-once
+  the backplane redelivers. duplicates arrive.
+  consumers must be idempotent.
+  use: chat fan-out, cache invalidation, audit feed
+
+exactly-once
+  the backplane deduplicates before delivery.
+  consumers on the bus see each update once.
+  use: billing events, order state, payment holds
+```
+
+Most teams pick at-least-once and dedupe in the consumer.
+That is honest. It puts the cost where the team can see it.
+
+THE LEDGER — what a backplane gives and what it costs
+
+```text
+PRO                                 CON
+----------------------------------------------------------------------
+  one ordered truth                   one more system to run
+  every node converges                ordering must be specified
+  membership is automatic             a split backplane = silent divergence
+  debugging is one log read           backplane outage = cluster outage
+  scale-out needs no sticky state     watch storms can melt the store
+```
+
+The ledger has one trap that does not show up in local tests.
+Two backplanes. Nodes split across them. Each half is healthy.
+Each half serves traffic. No node sees the other half's updates.
+The system looks up. The data is wrong. This is the failure the
+contract exists to prevent.
+
+```text
+
+SPLIT BACKPLANE — the silent divergence
+
+  bus A ──► node 1 ──► writes invoice 4711 as paid
+  bus B ──► node 2 ──► writes invoice 4711 as paid
+
+  same invoice, two payments, no error anywhere.
+  the only fix is prevention:
+  one bus per cluster, health-checked, alerted.
+```
+
+A backplane does not replace coordination.
+It does not elect leaders. It does not fence stale writers.
+It only guarantees that every trusted node hears the same updates
+in the same order. Leader election and fencing need a consensus
+store or a lease with a token on top of the backplane.
+
+### Example:
+
+A chat service runs on six stateless nodes behind a load balancer.
+Each node holds open WebSocket connections for its users.
+A message sent by a user on node 2 must reach a user on node 5.
+Without a backplane the message stays on node 2. The recipient
+sees nothing until refresh.
+
+```text
+THE FAILURE — message dies at the node boundary
+
+  user A ──► node 2 ──╳──► (no path to node 5)
+                     │
+                     ▼
+            user B on node 5 sees nothing
+
+  user A ──► node 2 ──► node 2 users only
+  user B ──► node 5 ──► node 5 users only
+```
+
+The team adds a Redis backplane.
+Every node publishes each message to a channel. Every node subscribes.
+A node delivers to its own sockets only.
+
+```text
+THE FIX
+WITH — every node hears every message
+
+  user A ──► node 2 ──► publish ──►┌──────────┐
+                                   │  Redis   │
+  user B ──► node 5 ──► subscribe◄─┤ backplane│
+                                   └──────────┘
+  node 2 ──► its sockets
+  node 5 ──► its sockets
+  node 1 ──► its sockets
+```
+
+Deployment goes in stages.
+First, presence moves to the backplane. A node publishes join and
+leave events. Users see who is online from every node.
+Second, message fan-out moves. Typing indicators follow.
+Third, the team adds a fencing token to the message envelope.
+A stale node cannot publish an old message as new.
+
+The rollout caught one bug at step two.
+Redis Pub/Sub drops messages while a node reconnects.
+A reconnecting node missed three messages. Users saw gaps.
+The team switched the backplane to Redis Streams.
+Streams keep a retention window. A reconnecting node replays
+from its last position. Order is per-key and explicit in the
+consumer. Delivery is at-least-once. The chat dedupes by
+message id.
+
+The rule is short.
+One backplane per cluster.
+State the order. State the durability. State the membership.
+Test the split before production finds it.
+
+---
