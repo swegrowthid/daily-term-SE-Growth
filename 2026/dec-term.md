@@ -3267,228 +3267,199 @@ Keep memory fixed while the stream grows.
 
 day - 31
 
-## Backplane
+## Eventual Consistency
 
 ### Definition:
 
-A **backplane** is the shared communication layer that connects the
-parts of one distributed system. Server processes publish events on
-it. Other processes subscribe. The backplane carries fan-out, presence,
-and the shared state that servers keep in sync.
+A **replicated system** keeps one logical dataset on several machines.
+**Eventual consistency** is the contract for those replicas.
+A write lands on one replica first.
+That replica acknowledges the client at once.
+The write then propagates to the other replicas in the background.
+A read on another replica can miss the newest write for a short window.
+After every replica receives the same updates, all replicas agree.
+The word **eventually** names that convergence.
+It does not name a deadline.
 
-Every node must agree on the same backplane. One node on a different
-backplane is invisible to the others. It still serves traffic. It
-just misses every other node's updates.
+Strong consistency makes the opposite trade.
+Each write waits until enough replicas copy it.
+The next read then sees the latest value.
+The cost is write latency on every write.
+The cost is also availability.
+If the required replicas are unreachable, the write must fail.
 
-The word comes from hardware. A physical backplane is a board that
-connects slots and cards inside one chassis. Each card plugs into the
-same shared bus. Software borrowed the shape.
-
-The point of a backplane is consistency, not transport. Redis Pub/Sub
-moves bytes. Kafka moves bytes. What makes it a backplane is the
-contract: every node the backplane trusts hears every update the
-backplane accepts.
-
-A backplane must order updates the same way for every node. If two
-nodes see the events in different orders, they diverge. A total
-order avoids this. A per-key order also avoids this when keys never
-interact. The guarantee has to be explicit. Many backplanes state
-only at-least-once delivery and leave ordering to the consumer.
-
-A backplane also carries membership. Nodes join. Nodes leave. Nodes
-die. The backplane tells survivors who is still alive and who
-stopped. Without that, each node keeps a stale view of the cluster.
-That stale view becomes wrong routing, double work, and lost updates.
-
-WITHOUT a backplane, each node keeps its own state. Nodes diverge.
-WITH a backplane, one ordered log feeds every node. Nodes converge.
+Eventual consistency trades freshness for speed and availability.
+The local write succeeds during a network partition.
+The stale window is the price of that success.
 
 ```text
-THE SHAPE — isolated nodes vs one shared log
+THE SHAPE — blocking copies vs local ack
+WITHOUT EVENTUAL CONSISTENCY — strong replication, blocking writes
 
-WITHOUT A BACKPLANE                WITH A BACKPLANE
-───────────────────                ─────────────────
+        ┌───────────────────────┐
+        │ client write          │
+        │ to the leader replica │
+        └───────────────────────┘
+                    ▼  only then ack
+        ┌─────────────────────────────────┐
+        │ replicas B and C copy the write │
+        │ ack waits for the copies        │
+        └─────────────────────────────────┘
 
-┌──────────┐                       ┌──────────┐
-│  node 1  │                       │  node 1  │◄──┐
-│  state A │                       │  state X │   │
-└──────────┘                       └──────────┘   │
-┌──────────┐                       ┌──────────┐   │
-│  node 2  │                       │  node 2  │◄──┤
-│  state B │                       │  state X │   │
-└──────────┘                       └──────────┘   │
-┌──────────┐                       ┌──────────┐   │
-│  node 3  │                       │  node 3  │◄──┘
-│  state C │                       │  state X │
-└──────────┘                       └──────────┘
-                                     ▲
-no path between nodes                one ordered stream
-states drift apart                   every node replays
-                                     the same history
+fast fresh reads. slow writes. writes fail when replicas are down.
+
+WITH EVENTUAL CONSISTENCY — local write, async propagation
+
+        ┌────────────────────┐
+        │ client write       │
+        │ to local replica A │
+        └────────────────────┘
+                   ▼  ack now, propagate later
+        ┌───────────────────────────────────────┐
+        │ async replication to replicas B and C │
+        │ each replica applies on arrival       │
+        └───────────────────────────────────────┘
+                            ▼  after delivery
+        ┌─────────────────────────────┐
+        │ B and C hold the same value │
+        │ all replicas have converged │
+        └─────────────────────────────┘
+
+fast writes. reads can be stale. replicas converge after delivery.
 ```
 
-The classic backplane is a message bus.
-Products such as Redis Pub/Sub, NATS, Kafka, and RabbitMQ provide
-the transport. The team picks one and writes the contract.
+Convergence needs three conditions.
 
-A second family stores state, not events. etcd, Consul, and
-ZooKeeper hold versioned keys. Nodes watch the keys. A write bumps
-the version. Every watcher sees the new value in the same order.
-This is a state backplane. It suits leader election, config, and
-service discovery. It does not suit high-rate event streams.
+1. **Delivery.** Every accepted update reaches every replica.
+2. **Deterministic apply.** Replicas apply the same updates and get
+   the same result. The merge rule must not depend on arrival luck.
+3. **A stated order or merge.** Total order, per-key order, or a
+   commutative merge. One of the three must be explicit.
 
-A third family is a database the nodes all trust. A change-data
-stream or a logical replication slot feeds the nodes. Each node
-applies the same row changes in the same order. The database is
-the backplane. This shape is simple. It is also a single point of
-load and failure for every node.
-
-Choosing wrong hurts fast.
+If writes stop, the replicas converge fully.
+If writes continue, each replica converges per delivered update.
+A blind overwrite breaks condition two.
+Two replicas apply concurrent writes in different orders.
+They keep different values forever.
 
 ```text
-THREE WAYS TO BUILD ONE
-BACKPLANE TYPES — three contract shapes
+THE FAILURE — no merge rule
+NAIVE OVERWRITE — concurrent writes, one update lost
 
-MESSAGE BUS (event backplane)
-transport: Redis Pub/Sub, NATS, Kafka, RabbitMQ ----------------------
-  topics, queues, ordered partitions
-  best for: fan-out, presence, event sync
-  risk: at-least-once, ordering unstated
-
-STATE STORE (state backplane)
-store: etcd, Consul, ZooKeeper ---------------------------------------
-  versioned keys, watches, leases
-  best for: leader election, config, discovery
-  risk: write rate limits, watch storms
-
-SHARED DATABASE (data backplane)
-source: primary DB, CDC stream, replica slot -------------------------
-  row changes applied in order by every node
-  best for: small clusters, simple mental model
-  risk: one hot primary, one failure domain
+        ┌──────────────────────────────┐
+        │ phone, offline: quantity = 2 │
+        └──────────────────────────────┘
+                        ▼  concurrent. neither sees the other
+        ┌───────────────────────────────┐
+        │ laptop, offline: quantity = 3 │
+        └───────────────────────────────┘
+                        ▼  blind overwrite
+        ┌───────────────────────────────────┐
+        │ last writer wins keeps 3          │
+        │ the phone update is lost silently │
+        └───────────────────────────────────┘
 ```
 
-The real choice is ordering and durability.
-A backplane that drops messages silently will lose updates.
-A backplane that reorders silently will corrupt state.
+The merge rule is chosen per field, not per system.
 
-Durability has three levels.
+- **Last writer wins.** A timestamp picks one value. Simple. A
+  concurrent update is lost by design.
+- **Version vectors.** The system detects concurrency. It branches
+  the value or asks the application to resolve it.
+- **CRDT merge.** The merge commutes. Replicas converge with no
+  coordination. A set union is the classic cart merge.
+
+Session guarantees put a smaller promise on top of eventual storage.
+The client sees its own session stay sane even while replicas lag.
 
 ```text
-THE DELIVERY CONTRACT
-DURABILITY — what survives a backplane outage
-
-at-most-once
-  fire and forget. a crash loses the update.
-  nodes diverge until the next resync.
-  use: presence, typing indicators, best-effort hints
-
-at-least-once
-  the backplane redelivers. duplicates arrive.
-  consumers must be idempotent.
-  use: chat fan-out, cache invalidation, audit feed
-
-exactly-once
-  the backplane deduplicates before delivery.
-  consumers on the bus see each update once.
-  use: billing events, order state, payment holds
+WHAT EVENTUAL CONSISTENCY DOES NOT PROMISE BY ITSELF
+GUARANTEE               PROMISE
+----------------------------------------------------------------------
+Read-your-writes        you read back your own write
+Monotonic reads         your reads never go backward in time
+Monotonic writes        your writes land in the order you sent them
+Writes-follow-reads     a write is ordered after the reads behind it
 ```
 
-Most teams pick at-least-once and dedupe in the consumer.
-That is honest. It puts the cost where the team can see it.
+Four things sit outside the basic contract.
 
-THE LEDGER — what a backplane gives and what it costs
+- **No fresh read.** An arbitrary replica can serve a stale value.
+- **No deadline.** Eventually can mean milliseconds or minutes.
+- **No conflict freedom.** Concurrent writes need a merge rule.
+- **No invariant.** A balance or a seat count needs a stronger check.
+
+Eventual consistency fits carts, profiles, feeds, and presence.
+It fits badly where an invariant must never break, even briefly.
+Money movement and seat sales belong on the stronger contract.
 
 ```text
+THE LEDGER — freshness traded for speed and availability
 PRO                                 CON
 ----------------------------------------------------------------------
-  one ordered truth                   one more system to run
-  every node converges                ordering must be specified
-  membership is automatic             a split backplane = silent divergence
-  debugging is one log read           backplane outage = cluster outage
-  scale-out needs no sticky state     watch storms can melt the store
+  local write acks in milliseconds    reads can return stale data
+  writes survive a network partition  convergence time is unbounded
+  reads scale to every replica        conflicts need an explicit merge rule
+  no cross-region wait on the hot path  invariants can break inside the window
 ```
-
-The ledger has one trap that does not show up in local tests.
-Two backplanes. Nodes split across them. Each half is healthy.
-Each half serves traffic. No node sees the other half's updates.
-The system looks up. The data is wrong. This is the failure the
-contract exists to prevent.
-
-```text
-
-SPLIT BACKPLANE — the silent divergence
-
-  bus A ──► node 1 ──► writes invoice 4711 as paid
-  bus B ──► node 2 ──► writes invoice 4711 as paid
-
-  same invoice, two payments, no error anywhere.
-  the only fix is prevention:
-  one bus per cluster, health-checked, alerted.
-```
-
-A backplane does not replace coordination.
-It does not elect leaders. It does not fence stale writers.
-It only guarantees that every trusted node hears the same updates
-in the same order. Leader election and fencing need a consensus
-store or a lease with a token on top of the backplane.
 
 ### Example:
 
-A chat service runs on six stateless nodes behind a load balancer.
-Each node holds open WebSocket connections for its users.
-A message sent by a user on node 2 must reach a user on node 5.
-Without a backplane the message stays on node 2. The recipient
-sees nothing until refresh.
+A store runs its cart service in three regions.
+Jakarta, Singapore, and Sydney each hold a cart replica.
+Writes propagate asynchronously between the regions.
+Cart items merge by set union. Quantity merges by last writer wins.
+The numbers below model one user session. They are a worked
+example, not a benchmark of a named company.
 
 ```text
-THE FAILURE — message dies at the node boundary
+THE STALE WINDOW — one session, three timestamps
 
-  user A ──► node 2 ──╳──► (no path to node 5)
-                     │
-                     ▼
-            user B on node 5 sees nothing
+t=0.0s   add item in Jakarta  ──►  200 OK in 14 ms
+t=0.3s   read in Singapore   ──►  cart still empty (stale)
+t=1.6s   propagation lands   ──►  Singapore applies the add
+t=1.6s   read in Singapore   ──►  cart shows the item
 
-  user A ──► node 2 ──► node 2 users only
-  user B ──► node 5 ──► node 5 users only
+the stale window lasted about 1.3 seconds in this trace.
+no error fired. the read was legal under the contract.
 ```
 
-The team adds a Redis backplane.
-Every node publishes each message to a channel. Every node subscribes.
-A node delivers to its own sockets only.
+The conflict case arrives in the same session.
+The user edits the cart on a phone with no signal.
+The user edits the same cart on a laptop at home.
+Neither edit sees the other. Both edits are accepted locally.
 
 ```text
-THE FIX
-WITH — every node hears every message
+THE CONFLICT — two devices, one cart
+MERGE — union for items, timestamp for quantity
 
-  user A ──► node 2 ──► publish ──►┌──────────┐
-                                   │  Redis   │
-  user B ──► node 5 ──► subscribe◄─┤ backplane│
-                                   └──────────┘
-  node 2 ──► its sockets
-  node 5 ──► its sockets
-  node 1 ──► its sockets
+        ┌──────────────────────────────────────┐
+        │ phone offline: add cable, quantity 2 │
+        └──────────────────────────────────────┘
+                            ▼  concurrent edits, both accepted
+        ┌──────────────────────────────┐
+        │ laptop: add case, quantity 3 │
+        └──────────────────────────────┘
+                        ▼  deterministic merge
+        ┌──────────────────────────────────┐
+        │ union keeps cable and case       │
+        │ newer timestamp keeps quantity 3 │
+        └──────────────────────────────────┘
 ```
 
-Deployment goes in stages.
-First, presence moves to the backplane. A node publishes join and
-leave events. Users see who is online from every node.
-Second, message fan-out moves. Typing indicators follow.
-Third, the team adds a fencing token to the message envelope.
-A stale node cannot publish an old message as new.
+Read-your-writes closes the most visible gap.
+The client records the version it last wrote.
+A lagging replica either waits or routes the read onward.
+The user never adds an item and then watches it vanish.
+Monotonic reads stop the cart from going backward between refreshes.
 
-The rollout caught one bug at step two.
-Redis Pub/Sub drops messages while a node reconnects.
-A reconnecting node missed three messages. Users saw gaps.
-The team switched the backplane to Redis Streams.
-Streams keep a retention window. A reconnecting node replays
-from its last position. Order is per-key and explicit in the
-consumer. Delivery is at-least-once. The chat dedupes by
-message id.
+The team accepts the remaining risk in writing.
+A stranger can see a stale cart for a few seconds.
+Checkout re-reads the cart on the leader before it charges.
+The invariant lives at checkout, not in the replica lag.
 
 The rule is short.
-One backplane per cluster.
-State the order. State the durability. State the membership.
-Test the split before production finds it.
+Ack locally. Propagate asynchronously. Merge deterministically.
+Promise session guarantees. Check invariants where they matter.
 
 ---
